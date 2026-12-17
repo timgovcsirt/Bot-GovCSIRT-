@@ -1,6 +1,6 @@
 # Bot Telegram Gov-CSIRT — Layanan Permintaan Password Notifikasi
 
-**Versi:** 1.1.1  
+**Versi:** 1.2.0  
 **Tanggal rilis:** 17 Desember 2026  
 **Bot:** @govcsirtbot (token diatur lewat environment variable)  
 **Repositori:** https://github.com/timgovcsirt/Bot-GovCSIRT-
@@ -42,6 +42,7 @@ Bot Telegram resmi **Gov-CSIRT** untuk melayani permintaan password dokumen noti
   - **Export log akses (CSV)** — `akseslog` diperkaya data profil (nama, nama CSIRT, instansi, email, klasifikasi, status notifikasi).
   - **Export status notifikasi (CSV)** — seluruh notifikasi beserta status sudah/belum diakses dan pemohon terakhir.
   - Password notifikasi **tidak pernah disertakan** dalam file export.
+- **Log permintaan di database profil & laporan otomatis** — setiap password notifikasi yang berhasil diakses dicatat ke tabel `log_permintaan` di database profil. Panel admin membaca log dari database profil ini. Retensi harian `LOG_RETENTION_DAYS` (default 30 hari) menghapus log lama otomatis. Setiap hari pukul **16:00** (zona waktu server) bot mengirim CSV laporan log ke Telegram admin (`LOG_REPORT_CHAT_ID`, default `ADMIN_USER_ID`) untuk periode **pukul 16:00 hari sebelumnya s.d. pukul 16:00 hari ini** (`log_harian_govcsirt_<mulai>_<akhir>.csv`).
 - **Database profil terpisah** — data diri Telegram disimpan di database sendiri (`PROFILE_DB_*`), sehingga skema database utama `sidatu` tidak perlu diubah.
 - **Bypass BSSN** — email `@bssn.go.id` dengan `id_sh` tertentu (`BSSN_BYPASS_ID_SH`, default `2476,894`) tetap di-update status responnya.
 - **Daftar user dikecualikan** (`EXCLUDED_USERS`) — tidak mengubah status respon.
@@ -167,6 +168,19 @@ Tabel `telegram_user_profiles` (dibuat otomatis oleh bot saat start, atau via `m
 | `created_at` | DATETIME | Waktu dibuat |
 | `updated_at` | DATETIME | Waktu diperbarui |
 
+Tabel `log_permintaan` (log permintaan password untuk panel admin & laporan harian):
+
+| Kolom | Tipe | Keterangan |
+|---|---|---|
+| `id` | BIGINT PK AI | ID log |
+| `waktu` | DATETIME | Waktu permintaan (mengikuti waktu server) |
+| `telegram_user_id` | BIGINT | Telegram user ID pemohon |
+| `nama`, `nama_csirt`, `instansi`, `email` | VARCHAR | Data diri pemohon saat permintaan |
+| `no_notif` | VARCHAR(100) | Nomor notifikasi yang diakses |
+| `jenis_notifikasi` | VARCHAR(100) | Klasifikasi notifikasi |
+| `respon_awal`, `respon_akhir` | INT | Nilai respon sebelum/sesudah |
+| `keterangan` | TEXT | Status perubahan respon |
+
 ---
 
 ## Konfigurasi Environment
@@ -243,7 +257,7 @@ Isi ringkasan:
 - Hari ini (tanggal lokal server): password sudah diakses hari ini, password belum diakses, aktivitas permintaan tercatat hari ini
 - Instansi dengan permintaan
 
-Instansi dipetakan dari `telegram_user_id` pada `keterangan` `akseslog` → profil di database profil. Jika log lama tidak memuat `telegram_user_id`, instansi tampil "Tidak diketahui".
+Panel admin membaca **notifikasi dari database utama (`sidatu`)** dan **log permintaan dari database profil (`log_permintaan`)**, lalu memetakan instansi dari `telegram_user_id` → profil. Jika log lama tidak memuat `telegram_user_id`, instansi tampil "Tidak diketahui".
 
 Catatan: tabel `notifikasi_all` tidak memiliki kolom tanggal dibuat, sehingga angka "belum diakses" bersifat kumulatif.
 
@@ -362,7 +376,7 @@ cd /opt/gov-csirt-bot
 sudo -u govcsirt .venv/bin/python bot_password_govcsirt.py
 ```
 
-Pastikan log menampilkan `Memulai bot Telegram Gov-CSIRT v1.1.1...` dan `Application started`. Uji di Telegram: kirim pesan apa saja ke bot, klik Permintaan Password Notifikasi, isi data diri, masukkan token. Hentikan dengan `Ctrl+C`.
+Pastikan log menampilkan `Memulai bot Telegram Gov-CSIRT v1.2.0...` dan `Application started`. Uji di Telegram: kirim pesan apa saja ke bot, klik Permintaan Password Notifikasi, isi data diri, masukkan token. Hentikan dengan `Ctrl+C`.
 
 ### 6. Jalankan sebagai service systemd
 
@@ -415,7 +429,10 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 - Bot berjalan dengan long polling (tanpa webhook), jadi tidak memerlukan port inbound; cukup outbound HTTPS ke `api.telegram.org`.
 - Revoke token bot di @BotFather bila pernah bocor lalu ganti di `.env`.
 - Panel admin hanya menampilkan dan mengekspor data; password notifikasi tidak pernah diekspor ke CSV.
-- `HISTORY_CLEANUP_DELAY_SECONDS=60` dan `KIRIM_SKM=0` adalah setelan default rilis ini.
+- `HISTORY_CLEANUP_DELAY_SECONDS=60`, `KIRIM_SKM=0`, dan `LOG_REPORT_HOUR=16` adalah setelan default rilis ini.
+- **Zona waktu server penting**: jadwal laporan 16:00 dan periode 16:00–16:00 memakai waktu lokal server. Set `sudo timedatectl set-timezone Asia/Jakarta` (WIB) agar sesuai waktu Indonesia.
+- Laporan log harian dijalankan oleh task latar di dalam proses bot (tanpa cron tambahan). Pastikan bot selalu berjalan (`systemctl enable --now govcsirt-bot`); laporan dikirim ke `LOG_REPORT_CHAT_ID` (default admin `6158960003`).
+
 
 ---
 
@@ -423,7 +440,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 
 ```text
 .
-├── bot_password_govcsirt.py          # Aplikasi bot utama (v1.1.1)
+├── bot_password_govcsirt.py          # Aplikasi bot utama (v1.2.0)
 ├── uji_bot_palsu.py                  # Uji fungsional end-to-end dengan DB & Telegram palsu
 ├── requirements.txt                  # Dependensi Python
 ├── .env.example                      # Contoh konfigurasi environment
@@ -440,6 +457,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 
 | Versi | Tanggal | Perubahan |
 |---|---|---|
+| **1.2.0** | 17 Des 2026 | Log permintaan dipindah/dicatat ke database profil (`log_permintaan`) dan panel admin membaca log dari sana; retensi harian `LOG_RETENTION_DAYS` (default 30); laporan CSV log harian otomatis tiap jam 16:00 ke `LOG_REPORT_CHAT_ID` untuk periode 16:00–16:00 hari berikutnya. |
 | **1.1.1** | 17 Des 2026 | Auto-create dibatasi hanya untuk database profil `govcsirt_bot` + tabel `telegram_user_profiles`. Database utama `sidatu` (beserta tabel `notifikasi_all`, `klasifikasi`, `akseslog`) tidak lagi dibuat/diubah otomatis; harus sudah ada saat start. |
 | **1.1.0** | 17 Des 2026 | Auto-create database & tabel: database utama (`sidatu`: `klasifikasi`, `notifikasi_all`, `akseslog`) dan database profil (`govcsirt_bot`: `telegram_user_profiles`) dibuat otomatis saat start bila belum ada; tabel yang sudah ada tidak diubah. |
 | **1.0.1** | 17 Des 2026 | Jeda auto-cleanup riwayat chat dinaikkan dari 30 detik menjadi 60 detik (default `HISTORY_CLEANUP_DELAY_SECONDS=60`); teks pemberitahuan mengikuti jeda otomatis. |

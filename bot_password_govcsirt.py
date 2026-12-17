@@ -6,7 +6,7 @@ import io
 import logging
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import mysql.connector
 from Crypto.Cipher import AES
@@ -21,7 +21,7 @@ from telegram.ext import (
 )
 
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +95,15 @@ PROFILE_DB_NAME = os.environ.get("PROFILE_DB_NAME", "govcsirt_bot")
 
 # Telegram user_id yang diizinkan mengakses panel admin
 ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "6158960003"))
+
+# Pengiriman otomatis laporan log harian (database profil) ke Telegram admin.
+# Periode laporan: hari sebelumnya pukul 16:00 s.d. hari ini pukul 16:00.
+LOG_REPORT_CHAT_ID = int(
+    os.environ.get("LOG_REPORT_CHAT_ID", str(ADMIN_USER_ID))
+)
+LOG_REPORT_HOUR = int(os.environ.get("LOG_REPORT_HOUR", "16"))
+LOG_REPORT_MINUTE = int(os.environ.get("LOG_REPORT_MINUTE", "0"))
+LOG_RETENTION_DAYS = int(os.environ.get("LOG_RETENTION_DAYS", "30"))
 
 # Nilai kolom respon yang menandakan password notifikasi sudah diakses
 RESPON_SUDAH_DIAKSES = {1, 8}
@@ -279,6 +288,24 @@ def _ensure_profile_table(connection):
             "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
         )
+        cursor.execute(
+            "CREATE TABLE IF NOT EXISTS log_permintaan ("
+            "id BIGINT AUTO_INCREMENT PRIMARY KEY, "
+            "waktu DATETIME NOT NULL, "
+            "telegram_user_id BIGINT NULL, "
+            "nama VARCHAR(255), "
+            "nama_csirt VARCHAR(255), "
+            "instansi VARCHAR(255), "
+            "email VARCHAR(255), "
+            "no_notif VARCHAR(100), "
+            "jenis_notifikasi VARCHAR(100), "
+            "respon_awal INT NULL, "
+            "respon_akhir INT NULL, "
+            "keterangan TEXT, "
+            "INDEX idx_log_permintaan_waktu (waktu), "
+            "INDEX idx_log_permintaan_notif (no_notif)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        )
         connection.commit()
     except mysql.connector.Error as err:
         logging.warning("Gagal memastikan tabel profil: {}".format(err))
@@ -436,8 +463,121 @@ def _nilai_tanggal(value):
     return None
 
 
+def _format_keterangan_log(no_notif, telegram_user_id):
+    return "akses password notifikasi: {} (telegram user_id: {})".format(
+        no_notif or "-", telegram_user_id or "-"
+    )
+
+
+def catat_log_permintaan(
+    user_id,
+    user_data,
+    no_notif,
+    jenis_notif,
+    respon_awal,
+    respon_akhir,
+    keterangan,
+    waktu=None,
+):
+    """Menyimpan log permintaan password ke database profil (dipakai panel admin)."""
+    check_and_reconnect_profile_db()
+    waktu = waktu or datetime.now()
+    cursor = profile_db.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO log_permintaan "
+            "(waktu, telegram_user_id, nama, nama_csirt, instansi, email, "
+            "no_notif, jenis_notifikasi, respon_awal, respon_akhir, keterangan) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                waktu,
+                user_id,
+                user_data.get("nama", ""),
+                user_data.get("nama_csirt", ""),
+                user_data.get("instansi", ""),
+                user_data.get("email", ""),
+                no_notif,
+                jenis_notif,
+                respon_awal,
+                respon_akhir,
+                keterangan,
+            ),
+        )
+        profile_db.commit()
+    except mysql.connector.Error as err:
+        logging.error("Database error saat mencatat log permintaan: {}".format(err))
+    finally:
+        cursor.close()
+
+
+def fetch_log_permintaan(start=None, end=None):
+    """Mengambil log permintaan dari database profil (opsional per rentang waktu)."""
+    check_and_reconnect_profile_db()
+    cursor = profile_db.cursor()
+    try:
+        query = (
+            "SELECT id, waktu, telegram_user_id, nama, nama_csirt, instansi, "
+            "email, no_notif, jenis_notifikasi, respon_awal, respon_akhir, keterangan "
+            "FROM log_permintaan"
+        )
+        params = ()
+        if start is not None and end is not None:
+            query += " WHERE waktu >= %s AND waktu < %s"
+            params = (start, end)
+        query += " ORDER BY id"
+        cursor.execute(query, params)
+        return [
+            {
+                "id": row[0],
+                "waktu": row[1],
+                "telegram_user_id": row[2],
+                "nama": row[3],
+                "nama_csirt": row[4],
+                "instansi": row[5],
+                "email": row[6],
+                "no_notif": row[7],
+                "jenis_notifikasi": row[8],
+                "respon_awal": row[9],
+                "respon_akhir": row[10],
+                "keterangan": row[11]
+                or _format_keterangan_log(row[7], row[2]),
+                "user_ip": "Telegram",
+                "username": "bot",
+            }
+            for row in cursor.fetchall()
+        ]
+    finally:
+        cursor.close()
+
+
+def hapus_log_kedaluwarsa(sekarang=None):
+    """Retensi harian: hapus log_permintaan yang lebih tua dari LOG_RETENTION_DAYS."""
+    check_and_reconnect_profile_db()
+    sekarang = sekarang or datetime.now()
+    batas = sekarang - timedelta(days=LOG_RETENTION_DAYS)
+    cursor = profile_db.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM log_permintaan WHERE waktu < %s", (batas,)
+        )
+        profile_db.commit()
+        terhapus = cursor.rowcount
+        if terhapus:
+            logging.info(
+                "Retensi log: {} baris log lebih tua dari {} hari dihapus.".format(
+                    terhapus, LOG_RETENTION_DAYS
+                )
+            )
+        return terhapus
+    except mysql.connector.Error as err:
+        logging.warning("Gagal membersihkan log lama: {}".format(err))
+        return 0
+    finally:
+        cursor.close()
+
+
 def fetch_admin_data():
-    """Mengambil data notifikasi, akseslog (DB utama), dan profil (DB profil)."""
+    """Mengambil notifikasi (DB utama) serta profil & log permintaan (DB profil)."""
     check_and_reconnect_db()
     check_and_reconnect_profile_db()
 
@@ -454,20 +594,6 @@ def fetch_admin_data():
                 "klasifikasi": row[2],
                 "id_sh": row[3],
                 "jam_respon": row[4],
-            }
-            for row in cursor.fetchall()
-        ]
-        cursor.execute(
-            "SELECT id, user_ip, username, keterangan, waktu "
-            "FROM akseslog ORDER BY id"
-        )
-        logs = [
-            {
-                "id": row[0],
-                "user_ip": row[1],
-                "username": row[2],
-                "keterangan": row[3],
-                "waktu": row[4],
             }
             for row in cursor.fetchall()
         ]
@@ -494,6 +620,7 @@ def fetch_admin_data():
     finally:
         cursor.close()
 
+    logs = fetch_log_permintaan()
     return notifications, logs, profiles
 
 
@@ -511,19 +638,34 @@ def build_admin_analytics(notifications, logs, profiles, today=None):
     log_rows = []
     instansi_stats = {}
     for log in logs:
-        no_notif, telegram_user_id = parse_akseslog(log.get("keterangan"))
+        if log.get("no_notif") or log.get("telegram_user_id"):
+            no_notif = log.get("no_notif")
+            telegram_user_id = log.get("telegram_user_id")
+        else:
+            no_notif, telegram_user_id = parse_akseslog(log.get("keterangan"))
         profile = profiles.get(telegram_user_id) if telegram_user_id else None
-        instansi = (profile or {}).get("instansi") or "Tidak diketahui"
+        instansi = (
+            log.get("instansi")
+            or (profile or {}).get("instansi")
+            or "Tidak diketahui"
+        )
         tanggal = _nilai_tanggal(log.get("waktu"))
+        keterangan = log.get("keterangan") or _format_keterangan_log(
+            no_notif, telegram_user_id
+        )
         log_rows.append(
             {
                 **log,
                 "no_notif": no_notif,
                 "telegram_user_id": telegram_user_id,
-                "nama": (profile or {}).get("nama", ""),
-                "nama_csirt": (profile or {}).get("nama_csirt", ""),
+                "nama": log.get("nama") or (profile or {}).get("nama", ""),
+                "nama_csirt": log.get("nama_csirt")
+                or (profile or {}).get("nama_csirt", ""),
                 "instansi": instansi,
-                "email": (profile or {}).get("email", ""),
+                "email": log.get("email") or (profile or {}).get("email", ""),
+                "keterangan": keterangan,
+                "user_ip": log.get("user_ip") or "Telegram",
+                "username": log.get("username") or "bot",
                 "tanggal": tanggal,
             }
         )
@@ -751,6 +893,167 @@ def build_export_notifikasi_csv(data):
             ]
         )
     return output.getvalue().encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Laporan log harian otomatis (periode 16:00 -> 16:00) & retensi
+# ---------------------------------------------------------------------------
+def periode_laporan_log_harian(now=None):
+    """Periode laporan 24 jam berakhir pada jam laporan terakhir (default 16:00)."""
+    now = now or datetime.now()
+    akhir = now.replace(
+        hour=LOG_REPORT_HOUR,
+        minute=LOG_REPORT_MINUTE,
+        second=0,
+        microsecond=0,
+    )
+    if akhir > now:
+        akhir -= timedelta(days=1)
+    mulai = akhir - timedelta(days=1)
+    return mulai, akhir
+
+
+def seconds_until_next_log_report(now=None):
+    """Jumlah detik sampai jadwal laporan log harian berikutnya."""
+    now = now or datetime.now()
+    target = now.replace(
+        hour=LOG_REPORT_HOUR,
+        minute=LOG_REPORT_MINUTE,
+        second=0,
+        microsecond=0,
+    )
+    if target <= now:
+        target += timedelta(days=1)
+    return max(0.0, (target - now).total_seconds())
+
+
+def build_laporan_log_csv(rows):
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(
+        [
+            "id",
+            "waktu",
+            "telegram_user_id",
+            "nama",
+            "nama_csirt",
+            "instansi",
+            "email",
+            "no_notif",
+            "jenis_notifikasi",
+            "respon_awal",
+            "respon_akhir",
+            "keterangan",
+        ]
+    )
+    for row in rows:
+        writer.writerow(
+            [
+                row.get("id", ""),
+                row.get("waktu") if row.get("waktu") is not None else "",
+                row.get("telegram_user_id") or "",
+                row.get("nama", ""),
+                row.get("nama_csirt", ""),
+                row.get("instansi", ""),
+                row.get("email", ""),
+                row.get("no_notif", ""),
+                row.get("jenis_notifikasi", ""),
+                "" if row.get("respon_awal") is None else row.get("respon_awal"),
+                "" if row.get("respon_akhir") is None else row.get("respon_akhir"),
+                row.get("keterangan", ""),
+            ]
+        )
+    return output.getvalue().encode("utf-8")
+
+
+def format_caption_laporan_log(rows, start, end):
+    total = len(rows)
+    notif_unik = {r.get("no_notif") for r in rows if r.get("no_notif")}
+    pengguna_unik = {
+        r.get("telegram_user_id")
+        for r in rows
+        if r.get("telegram_user_id")
+    }
+    per_instansi = {}
+    for row in rows:
+        kunci = row.get("instansi") or "Tidak diketahui"
+        per_instansi[kunci] = per_instansi.get(kunci, 0) + 1
+    lines = [
+        "📋 Laporan Log Harian Gov-CSIRT",
+        "Periode: {} – {}".format(
+            start.strftime("%d/%m/%Y %H:%M"),
+            end.strftime("%d/%m/%Y %H:%M"),
+        ),
+        "Total permintaan: {}".format(total),
+        "Notifikasi unik: {}".format(len(notif_unik)),
+        "Pengguna unik: {}".format(len(pengguna_unik)),
+    ]
+    if per_instansi:
+        lines.append("Per instansi:")
+        for instansi, jumlah in sorted(
+            per_instansi.items(), key=lambda item: (-item[1], item[0].lower())
+        )[:10]:
+            lines.append("• {}: {}".format(instansi, jumlah))
+        if len(per_instansi) > 10:
+            lines.append("… dan {} instansi lain".format(len(per_instansi) - 10))
+    return "\n".join(lines)[:1000]
+
+
+async def kirim_laporan_log_harian(bot, now=None):
+    """Mengirim CSV log periode 16:00->16:00 ke LOG_REPORT_CHAT_ID."""
+    mulai, akhir = periode_laporan_log_harian(now)
+    rows = fetch_log_permintaan(mulai, akhir)
+    content = build_laporan_log_csv(rows)
+    filename = "log_harian_govcsirt_{}_{}.csv".format(
+        mulai.strftime("%Y%m%d_%H%M"), akhir.strftime("%Y%m%d_%H%M")
+    )
+    caption = format_caption_laporan_log(rows, mulai, akhir)
+    buffer = io.BytesIO(content)
+    buffer.name = filename
+    await bot.send_document(
+        chat_id=LOG_REPORT_CHAT_ID, document=buffer, caption=caption
+    )
+    return {
+        "start": mulai,
+        "end": akhir,
+        "rows": rows,
+        "filename": filename,
+        "caption": caption,
+        "content": content,
+    }
+
+
+async def daily_log_report_loop(application):
+    """Task latar: tiap hari pada jam laporan kirim log 24 jam terakhir & retensi."""
+    logging.info(
+        "Penjadwal laporan log harian aktif: jam %02d:%02d, chat %s, retensi %s hari",
+        LOG_REPORT_HOUR,
+        LOG_REPORT_MINUTE,
+        LOG_REPORT_CHAT_ID,
+        LOG_RETENTION_DAYS,
+    )
+    hapus_log_kedaluwarsa()
+    while True:
+        await asyncio.sleep(seconds_until_next_log_report())
+        try:
+            info = await kirim_laporan_log_harian(application.bot)
+            logging.info(
+                "Laporan log harian terkirim: %s baris (%s s.d. %s)",
+                len(info["rows"]),
+                info["start"],
+                info["end"],
+            )
+        except Exception as err:
+            logging.error("Gagal mengirim laporan log harian: {}".format(err))
+        hapus_log_kedaluwarsa()
+        # Beri jeda singkat agar pemicu tidak berulang pada detik yang sama
+        await asyncio.sleep(1)
+
+
+async def post_init(application):
+    application.bot_data["log_report_task"] = asyncio.create_task(
+        daily_log_report_loop(application)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1239,6 +1542,8 @@ async def handle_no_notif(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # Cek apakah user_id termasuk dalam daftar yang dikecualikan atau
                 # email mengandung @bssn.go.id
                 survei_perlu_dikirim = False
+                new_respon = respon
+                status_keterangan = "status respon tidak berubah"
                 if not is_excluded and (not is_bssn_email or allow_bssn_bypass):
                     # Lakukan update hanya jika user_id tidak termasuk daftar
                     # pengecualian dan email bukan @bssn.go.id
@@ -1257,6 +1562,9 @@ async def handle_no_notif(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             (new_respon, current_datetime, no_notif),
                         )
                         db.commit()
+                        status_keterangan = "respon diubah {} menjadi {}".format(
+                            respon, new_respon
+                        )
 
                         # Tambahkan query INSERT setelah update berhasil
                         try:
@@ -1285,6 +1593,19 @@ async def handle_no_notif(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     # Jika user termasuk dalam daftar pengecualian, beri pesan
                     # tanpa update database
                     survei_perlu_dikirim = True
+                    status_keterangan = "dikecualikan / bypass BSSN tidak aktif"
+
+                # Catat log ke database profil untuk panel admin & laporan harian
+                catat_log_permintaan(
+                    user_id,
+                    user_data_cache.get(user_id, {}),
+                    no_notif,
+                    jenis_notif,
+                    respon,
+                    new_respon,
+                    status_keterangan,
+                    current_datetime,
+                )
 
                 await reply_track(update, user_id, FINAL_THANKS_TEXT)
 
@@ -1390,7 +1711,9 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 # Main
 # ---------------------------------------------------------------------------
 def main():
-    application = Application.builder().token(TOKEN).build()
+    application = (
+        Application.builder().token(TOKEN).post_init(post_init).build()
+    )
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("admin", admin_panel))
     application.add_handler(

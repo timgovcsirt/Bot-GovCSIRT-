@@ -96,6 +96,7 @@ class FakeDatabase:
             "K02": "Malware",
         }
         self.akseslog = []
+        self.log_permintaan = []
 
 
 DB = FakeDatabase()
@@ -110,6 +111,7 @@ class FakeCursor:
         self.database = database
         self._result = None
         self._results = None
+        self.rowcount = 0
         self.closed = False
 
     def execute(self, query, params=None):
@@ -122,10 +124,10 @@ class FakeCursor:
                 raise AssertionError(
                     "Query database utama dijalankan di DB yang salah: " + str(self.database)
                 )
-        if "telegram_user_profiles" in q:
+        if "telegram_user_profiles" in q or "log_permintaan" in q:
             if self.database not in (PROFILE_DB_NAME, "govcsirt_profil_baru_test"):
                 raise AssertionError(
-                    "Query profil harus lewat DB terpisah, bukan: " + str(self.database)
+                    "Query profil/log harus lewat DB terpisah, bukan: " + str(self.database)
                 )
 
         if q.startswith("CREATE DATABASE IF NOT EXISTS "):
@@ -240,6 +242,79 @@ class FakeCursor:
                 )
                 for uid, profile in sorted(self.db.profiles.items())
             ]
+
+        elif q.startswith("INSERT INTO log_permintaan"):
+            (
+                waktu,
+                telegram_user_id,
+                nama,
+                nama_csirt,
+                instansi,
+                email,
+                no_notif,
+                jenis_notifikasi,
+                respon_awal,
+                respon_akhir,
+                keterangan,
+            ) = params
+            self.db.log_permintaan.append(
+                {
+                    "id": len(self.db.log_permintaan) + 1,
+                    "waktu": waktu,
+                    "telegram_user_id": telegram_user_id,
+                    "nama": nama,
+                    "nama_csirt": nama_csirt,
+                    "instansi": instansi,
+                    "email": email,
+                    "no_notif": no_notif,
+                    "jenis_notifikasi": jenis_notifikasi,
+                    "respon_awal": respon_awal,
+                    "respon_akhir": respon_akhir,
+                    "keterangan": keterangan,
+                }
+            )
+            self.rowcount = 1
+
+        elif q.startswith(
+            "SELECT id, waktu, telegram_user_id, nama, nama_csirt, instansi, "
+            "email, no_notif, jenis_notifikasi, respon_awal, respon_akhir, keterangan "
+            "FROM log_permintaan"
+        ):
+            rows = sorted(self.db.log_permintaan, key=lambda item: item["id"])
+            if "WHERE waktu >= %s AND waktu < %s" in q:
+                mulai, akhir = params
+                rows = [
+                    row for row in rows
+                    if row["waktu"] is not None and mulai <= row["waktu"] < akhir
+                ]
+            self._results = [
+                (
+                    row["id"],
+                    row["waktu"],
+                    row["telegram_user_id"],
+                    row["nama"],
+                    row["nama_csirt"],
+                    row["instansi"],
+                    row["email"],
+                    row["no_notif"],
+                    row["jenis_notifikasi"],
+                    row["respon_awal"],
+                    row["respon_akhir"],
+                    row["keterangan"],
+                )
+                for row in rows
+            ]
+
+        elif q.startswith("DELETE FROM log_permintaan WHERE waktu < %s"):
+            batas = params[0]
+            lama = [
+                row for row in self.db.log_permintaan
+                if row["waktu"] is not None and row["waktu"] < batas
+            ]
+            self.db.log_permintaan = [
+                row for row in self.db.log_permintaan if row not in lama
+            ]
+            self.rowcount = len(lama)
 
         else:
             raise AssertionError("Query tidak dikenali oleh fake DB: " + q)
@@ -743,6 +818,22 @@ async def run():
         log = DB.akseslog[0]
         check(s, "akseslog memuat no_notif & user_id", "NOTIF-001" in log["keterangan"] and "1001" in log["keterangan"], log)
         check(s, "akseslog memakai kolom yang sama", log["user_ip"] == "Telegram" and log["username"] == "bot", log)
+    check(s, "log permintaan tercatat di DB profil", len(DB.log_permintaan) == 1, DB.log_permintaan)
+    if DB.log_permintaan:
+        lp = DB.log_permintaan[0]
+        check(
+            s,
+            "isi log profil lengkap",
+            lp["no_notif"] == "NOTIF-001"
+            and lp["telegram_user_id"] == 1001
+            and lp["nama"] == "Budi Santoso"
+            and lp["instansi"] == "Dinas Komunikasi Provinsi Contoh"
+            and lp["jenis_notifikasi"] == "Anomali Trafik"
+            and lp["respon_awal"] == 0
+            and lp["respon_akhir"] == 1
+            and "respon diubah 0 menjadi 1" in lp["keterangan"],
+            lp,
+        )
     check(s, "data diteruskan ke channel", len(ctx.bot.sent) == 1 and ctx.bot.sent[0]["chat_id"] == CHANNEL_ID, ctx.bot.sent)
     if ctx.bot.sent:
         fwd = ctx.bot.sent[0]["text"]
@@ -1115,24 +1206,49 @@ async def run():
             "email": "siti@beta.go.id",
         },
     }
-    DB.akseslog = [
+    DB.akseslog = []
+    DB.log_permintaan = [
         {
-            "user_ip": "Telegram",
-            "username": "bot",
-            "keterangan": "ubah status no_notif: NOTIF-001 (telegram user_id: 111)",
+            "id": 1,
             "waktu": today_dt,
+            "telegram_user_id": 111,
+            "nama": "Rakha Admin",
+            "nama_csirt": "CSIRT Setneg",
+            "instansi": "Instansi Alpha",
+            "email": "rakha@alpha.go.id",
+            "no_notif": "NOTIF-001",
+            "jenis_notifikasi": "Anomali Trafik",
+            "respon_awal": 0,
+            "respon_akhir": 1,
+            "keterangan": "respon diubah 0 menjadi 1",
         },
         {
-            "user_ip": "Telegram",
-            "username": "bot",
-            "keterangan": "ubah status no_notif: NOTIF-005 (telegram user_id: 222)",
+            "id": 2,
             "waktu": today_dt.replace(hour=10),
+            "telegram_user_id": 222,
+            "nama": "Siti Beta",
+            "nama_csirt": "CSIRT Beta",
+            "instansi": "Instansi Beta",
+            "email": "siti@beta.go.id",
+            "no_notif": "NOTIF-005",
+            "jenis_notifikasi": "Malware",
+            "respon_awal": 6,
+            "respon_akhir": 1,
+            "keterangan": "respon diubah 6 menjadi 1",
         },
         {
-            "user_ip": "Telegram",
-            "username": "bot",
-            "keterangan": "ubah status no_notif: NOTIF-002 (telegram user_id: 222)",
+            "id": 3,
             "waktu": yesterday_dt,
+            "telegram_user_id": 222,
+            "nama": "Siti Beta",
+            "nama_csirt": "CSIRT Beta",
+            "instansi": "Instansi Beta",
+            "email": "siti@beta.go.id",
+            "no_notif": "NOTIF-002",
+            "jenis_notifikasi": "Malware",
+            "respon_awal": 0,
+            "respon_akhir": 1,
+            "keterangan": "respon diubah 0 menjadi 1",
         },
     ]
     admin_id = 6158960003
@@ -1345,6 +1461,131 @@ async def run():
         bot.mysql.connector.connect = orig_connect
         bot.DB_NAME = orig_db_name
         bot.PROFILE_DB_NAME = orig_profile_db_name
+
+    # ------------------------------------------------------------------
+    # S23. Laporan log harian 16:00-16:00 & retensi harian
+    # ------------------------------------------------------------------
+    s = "S23 Laporan log harian 16:00-16:00"
+    check(
+        s,
+        "periode laporan 16:00 hari sebelumnya s.d. 16:00 hari ini",
+        bot.periode_laporan_log_harian(datetime(2026, 12, 18, 16, 0, 1))
+        == (datetime(2026, 12, 17, 16, 0), datetime(2026, 12, 18, 16, 0)),
+        bot.periode_laporan_log_harian(datetime(2026, 12, 18, 16, 0, 1)),
+    )
+    check(
+        s,
+        "sebelum jam 16:00 memakai periode yang berakhir kemarin 16:00",
+        bot.periode_laporan_log_harian(datetime(2026, 12, 18, 15, 59, 59))
+        == (datetime(2026, 12, 16, 16, 0), datetime(2026, 12, 17, 16, 0)),
+    )
+    check(
+        s,
+        "hitung mundur ke jadwal 16:00 (dari 10:00 = 6 jam)",
+        abs(
+            bot.seconds_until_next_log_report(datetime(2026, 12, 18, 10, 0, 0))
+            - 21600
+        )
+        < 1e-6,
+    )
+    check(
+        s,
+        "hitung mundur ke jadwal 16:00 (dari 17:00 = 23 jam)",
+        abs(
+            bot.seconds_until_next_log_report(datetime(2026, 12, 18, 17, 0, 0))
+            - 82800
+        )
+        < 1e-6,
+    )
+
+    def buat_log(lid, waktu, uid, nama, instansi, no_notif):
+        return {
+            "id": lid,
+            "waktu": waktu,
+            "telegram_user_id": uid,
+            "nama": nama,
+            "nama_csirt": "CSIRT X",
+            "instansi": instansi,
+            "email": "x@contoh.id",
+            "no_notif": no_notif,
+            "jenis_notifikasi": "Anomali Trafik",
+            "respon_awal": 0,
+            "respon_akhir": 1,
+            "keterangan": "respon diubah 0 menjadi 1",
+        }
+
+    DB.log_permintaan = [
+        buat_log(1, datetime(2026, 12, 17, 15, 59, 59), 1, "Lama Satu", "Instansi Alpha", "LAMA-1"),
+        buat_log(2, datetime(2026, 12, 17, 16, 0, 0), 2, "Awal Dua", "Instansi Alpha", "NOTIF-A"),
+        buat_log(3, datetime(2026, 12, 18, 10, 0, 0), 3, "Tengah Tiga", "Instansi Beta", "NOTIF-B"),
+        buat_log(4, datetime(2026, 12, 18, 16, 0, 0), 4, "Batas Empat", "Instansi Beta", "BARU-1"),
+    ]
+    ctx.bot.documents.clear()
+    await bot.kirim_laporan_log_harian(
+        ctx.bot, now=datetime(2026, 12, 18, 16, 0, 1)
+    )
+    report_doc = ctx.bot.documents[-1] if ctx.bot.documents else {}
+    check(
+        s,
+        "laporan log dikirim ke Telegram admin",
+        len(ctx.bot.documents) == 1
+        and report_doc.get("chat_id") == bot.LOG_REPORT_CHAT_ID,
+        ctx.bot.documents,
+    )
+    check(
+        s,
+        "nama file laporan log periode benar",
+        report_doc.get("filename")
+        == "log_harian_govcsirt_20261217_1600_20261218_1600.csv",
+        report_doc.get("filename"),
+    )
+    report_rows = list(
+        csv.reader(io.StringIO(report_doc.get("content", b"").decode("utf-8")))
+    )
+    check(
+        s,
+        "CSV laporan hanya memuat periode 16:00-16:00 (mulai inklusif, akhir eksklusif)",
+        len(report_rows) == 3
+        and [row[7] for row in report_rows[1:]] == ["NOTIF-A", "NOTIF-B"],
+        report_rows,
+    )
+    report_caption = report_doc.get("caption") or ""
+    check(
+        s,
+        "caption memuat periode, total, & per instansi",
+        "17/12/2026 16:00 – 18/12/2026 16:00" in report_caption
+        and "Total permintaan: 2" in report_caption
+        and "Instansi Beta" in report_caption,
+        report_caption,
+    )
+    check(
+        s,
+        "CSV laporan tidak memuat password",
+        b"P@ss!2026" not in report_doc.get("content", b""),
+    )
+
+    old_time = datetime(2026, 12, 18, 16, 0) - timedelta(days=31)
+    recent_time = datetime(2026, 12, 18, 16, 0) - timedelta(days=5)
+    before_count = len(DB.log_permintaan)
+    DB.log_permintaan.extend(
+        [
+            buat_log(5, old_time, 5, "Old Lima", "Instansi Alpha", "OLD-1"),
+            buat_log(6, recent_time, 6, "Recent Enam", "Instansi Beta", "RECENT-1"),
+        ]
+    )
+    terhapus = bot.hapus_log_kedaluwarsa(sekarang=datetime(2026, 12, 18, 16, 0))
+    check(
+        s,
+        "retensi menghapus log lebih tua dari LOG_RETENTION_DAYS (30 hari)",
+        terhapus == 1 and len(DB.log_permintaan) == before_count + 1,
+        (terhapus, len(DB.log_permintaan)),
+    )
+    check(
+        s,
+        "log dalam masa retensi tetap tersimpan",
+        any(row["waktu"] == recent_time for row in DB.log_permintaan)
+        and not any(row["waktu"] == old_time for row in DB.log_permintaan),
+    )
 
     # ------------------------------------------------------------------
     # Ringkasan

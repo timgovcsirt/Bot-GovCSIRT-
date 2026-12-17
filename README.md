@@ -1,6 +1,6 @@
 # Bot Telegram Gov-CSIRT — Layanan Permintaan Password Notifikasi
 
-**Versi:** 1.1.0  
+**Versi:** 1.1.1  
 **Tanggal rilis:** 17 Desember 2026  
 **Bot:** @govcsirtbot (token diatur lewat environment variable)  
 **Repositori:** https://github.com/timgovcsirt/Bot-GovCSIRT-
@@ -49,7 +49,7 @@ Bot Telegram resmi **Gov-CSIRT** untuk melayani permintaan password dokumen noti
 - **Redisbursement/Resiliensi** — reconnect otomatis koneksi database utama & profil, error handler global python-telegram-bot, retry failure aman (gagal kirim channel/hapus pesan tidak menghentikan alur).
 - **Log bersih** — log HTTP `httpx` diredam agar token bot tidak tercetak di log.
 
-- **Auto-create database & tabel** — saat start, jika database utama (`sidatu`) atau database profil (`govcsirt_bot`) belum ada, bot membuat database-nya otomatis; tabel `klasifikasi`, `notifikasi_all`, `akseslog`, dan `telegram_user_profiles` juga dibuat otomatis dengan `CREATE TABLE IF NOT EXISTS` (membutuhkan hak `CREATE` pada user database; tabel yang sudah ada tidak diubah).
+- **Auto-create database profil terpisah** — saat start, jika database profil (`govcsirt_bot`) belum ada, bot membuat database-nya otomatis; tabel `telegram_user_profiles` dibuat otomatis dengan `CREATE TABLE IF NOT EXISTS` (membutuhkan hak `CREATE` pada user DB profil). **Database utama `sidatu` tidak dibuat/diubah otomatis** — database dan tabelnya (`notifikasi_all`, `klasifikasi`, `akseslog`) wajib sudah tersedia; bila belum ada, bot berhenti dengan error koneksi.
 
 ---
 
@@ -294,14 +294,12 @@ sudo -u govcsirt .venv/bin/pip install -r requirements.txt
 
 ### 3. Siapkan database
 
-**Database utama `sidatu`** — tidak perlu diubah bila sudah ada. Jika database atau tabelnya belum ada, bot akan membuat database `sidatu` beserta tabel `klasifikasi`, `notifikasi_all`, dan `akseslog` secara otomatis saat start (asalkan user database punya hak `CREATE`). Pastikan user database bot punya hak:
+**Database utama `sidatu`** — **wajib sudah ada beserta tabelnya** dan tidak dibuat/diubah otomatis oleh bot. Pastikan user database bot punya hak:
 
 ```sql
 GRANT SELECT, UPDATE ON sidatu.notifikasi_all TO 'USER_BOT'@'HOST_DB';
 GRANT SELECT ON sidatu.klasifikasi TO 'USER_BOT'@'HOST_DB';
 GRANT SELECT, INSERT ON sidatu.akseslog TO 'USER_BOT'@'HOST_DB';
--- Opsional, bila ingin bot auto-create database/tabel yang belum ada:
--- GRANT CREATE ON *.* TO 'USER_BOT'@'HOST_DB';  -- atau buat database & tabel manual lebih dulu
 FLUSH PRIVILEGES;
 ```
 
@@ -364,7 +362,7 @@ cd /opt/gov-csirt-bot
 sudo -u govcsirt .venv/bin/python bot_password_govcsirt.py
 ```
 
-Pastikan log menampilkan `Memulai bot Telegram Gov-CSIRT v1.1.0...` dan `Application started`. Uji di Telegram: kirim pesan apa saja ke bot, klik Permintaan Password Notifikasi, isi data diri, masukkan token. Hentikan dengan `Ctrl+C`.
+Pastikan log menampilkan `Memulai bot Telegram Gov-CSIRT v1.1.1...` dan `Application started`. Uji di Telegram: kirim pesan apa saja ke bot, klik Permintaan Password Notifikasi, isi data diri, masukkan token. Hentikan dengan `Ctrl+C`.
 
 ### 6. Jalankan sebagai service systemd
 
@@ -425,7 +423,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 
 ```text
 .
-├── bot_password_govcsirt.py          # Aplikasi bot utama (v1.1.0)
+├── bot_password_govcsirt.py          # Aplikasi bot utama (v1.1.1)
 ├── uji_bot_palsu.py                  # Uji fungsional end-to-end dengan DB & Telegram palsu
 ├── requirements.txt                  # Dependensi Python
 ├── .env.example                      # Contoh konfigurasi environment
@@ -442,6 +440,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 
 | Versi | Tanggal | Perubahan |
 |---|---|---|
+| **1.1.1** | 17 Des 2026 | Auto-create dibatasi hanya untuk database profil `govcsirt_bot` + tabel `telegram_user_profiles`. Database utama `sidatu` (beserta tabel `notifikasi_all`, `klasifikasi`, `akseslog`) tidak lagi dibuat/diubah otomatis; harus sudah ada saat start. |
 | **1.1.0** | 17 Des 2026 | Auto-create database & tabel: database utama (`sidatu`: `klasifikasi`, `notifikasi_all`, `akseslog`) dan database profil (`govcsirt_bot`: `telegram_user_profiles`) dibuat otomatis saat start bila belum ada; tabel yang sudah ada tidak diubah. |
 | **1.0.1** | 17 Des 2026 | Jeda auto-cleanup riwayat chat dinaikkan dari 30 detik menjadi 60 detik (default `HISTORY_CLEANUP_DELAY_SECONDS=60`); teks pemberitahuan mengikuti jeda otomatis. |
 | **1.0.0** | 17 Des 2026 | Rilis awal bot Gov-CSIRT: menu layanan, data diri bertahap + hapus bubble, profil tersimpan per Telegram ID di database terpisah, token AES-256-GCM, update respon + bypass BSSN + akseslog, forward channel, auto-cleanup riwayat 30 detik, SKM opsional terspoiler, panel admin `/admin` (ringkasan, per instansi, export CSV log & notifikasi). |

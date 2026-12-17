@@ -1295,26 +1295,21 @@ async def run():
         bot.PROFILE_DB_NAME = "govcsirt_profil_baru_test"
         bot.mysql.connector.connect = fresh_connect
 
-        main_conn = bot.connect_to_db()
+        try:
+            bot.connect_to_db()
+            main_exit = None
+        except SystemExit as exc:
+            main_exit = exc.code
         check(
             s,
-            "database utama belum ada -> dibuat otomatis",
-            "sidatu_baru_test" in created_databases,
-            created_databases,
+            "database utama sidatu TIDAK dibuat otomatis (bot berhenti bila belum ada)",
+            main_exit == 1 and "sidatu_baru_test" not in created_databases,
+            (main_exit, created_databases),
         )
         check(
             s,
-            "koneksi utama memakai database yang baru dibuat",
-            main_conn.database == "sidatu_baru_test",
-            main_conn.database,
-        )
-        check(
-            s,
-            "tabel utama (klasifikasi, notifikasi_all, akseslog) dibuat otomatis",
-            all(
-                tabel in created_tables
-                for tabel in ("klasifikasi", "notifikasi_all", "akseslog")
-            ),
+            "tabel database utama TIDAK dibuat otomatis",
+            created_tables == [],
             created_tables,
         )
 
@@ -1335,6 +1330,15 @@ async def run():
             s,
             "tabel telegram_user_profiles dibuat otomatis",
             "telegram_user_profiles" in created_tables,
+            created_tables,
+        )
+        check(
+            s,
+            "tabel database utama tidak ikut dibuat lewat profil",
+            not any(
+                tabel in created_tables
+                for tabel in ("notifikasi_all", "klasifikasi", "akseslog")
+            ),
             created_tables,
         )
     finally:

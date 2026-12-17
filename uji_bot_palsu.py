@@ -100,6 +100,8 @@ class FakeDatabase:
 
 DB = FakeDatabase()
 executed_queries = []
+created_databases = []
+created_tables = []
 
 
 class FakeCursor:
@@ -116,17 +118,25 @@ class FakeCursor:
         executed_queries.append((q, params, self.database))
 
         if "notifikasi_all" in q or "akseslog" in q:
-            if self.database != "sidatu":
+            if self.database not in ("sidatu", "sidatu_baru_test"):
                 raise AssertionError(
                     "Query database utama dijalankan di DB yang salah: " + str(self.database)
                 )
         if "telegram_user_profiles" in q:
-            if self.database != PROFILE_DB_NAME:
+            if self.database not in (PROFILE_DB_NAME, "govcsirt_profil_baru_test"):
                 raise AssertionError(
                     "Query profil harus lewat DB terpisah, bukan: " + str(self.database)
                 )
 
-        if q.startswith("CREATE TABLE IF NOT EXISTS telegram_user_profiles"):
+        if q.startswith("CREATE DATABASE IF NOT EXISTS "):
+            parts = q.split("`")
+            name = parts[1] if len(parts) > 1 else q.split()[-1]
+            created_databases.append(name)
+            self._result = None
+
+        elif q.startswith("CREATE TABLE IF NOT EXISTS "):
+            name = q.split("CREATE TABLE IF NOT EXISTS ", 1)[1].split(" ", 1)[0]
+            created_tables.append(name)
             self._result = None
 
         elif q.startswith(
@@ -258,6 +268,9 @@ class FakeConnection:
 
     def commit(self):
         pass
+
+    def close(self):
+        self.connected = False
 
 
 # Injection modul mysql.connector palsu sebelum import bot
@@ -1258,6 +1271,76 @@ async def run():
     check(s, "callback non-admin ditolak", "Akses ditolak" in denied, q.message.sent)
     check(s, "tidak ada dokumen dikirim ke non-admin", len(ctx.bot.documents) == 0, ctx.bot.documents)
     check(s, "callback non-admin tidak mengedit panel", q.edited is None, q.edited)
+
+    # ------------------------------------------------------------------
+    # S22. Auto-create database & tabel saat belum ada
+    # ------------------------------------------------------------------
+    s = "S22 Auto-create database & tabel"
+    created_databases.clear()
+    created_tables.clear()
+    orig_connect = bot.mysql.connector.connect
+    orig_db_name = bot.DB_NAME
+    orig_profile_db_name = bot.PROFILE_DB_NAME
+
+    def fresh_connect(**kwargs):
+        dbname = kwargs.get("database")
+        if dbname and dbname not in created_databases:
+            raise bot.mysql.connector.Error(
+                "1049 (42000): Unknown database '{}'".format(dbname)
+            )
+        return FakeConnection(DB, dbname)
+
+    try:
+        bot.DB_NAME = "sidatu_baru_test"
+        bot.PROFILE_DB_NAME = "govcsirt_profil_baru_test"
+        bot.mysql.connector.connect = fresh_connect
+
+        main_conn = bot.connect_to_db()
+        check(
+            s,
+            "database utama belum ada -> dibuat otomatis",
+            "sidatu_baru_test" in created_databases,
+            created_databases,
+        )
+        check(
+            s,
+            "koneksi utama memakai database yang baru dibuat",
+            main_conn.database == "sidatu_baru_test",
+            main_conn.database,
+        )
+        check(
+            s,
+            "tabel utama (klasifikasi, notifikasi_all, akseslog) dibuat otomatis",
+            all(
+                tabel in created_tables
+                for tabel in ("klasifikasi", "notifikasi_all", "akseslog")
+            ),
+            created_tables,
+        )
+
+        prof_conn = bot.connect_profile_db()
+        check(
+            s,
+            "database profil belum ada -> dibuat otomatis",
+            "govcsirt_profil_baru_test" in created_databases,
+            created_databases,
+        )
+        check(
+            s,
+            "koneksi profil memakai database yang baru dibuat",
+            prof_conn.database == "govcsirt_profil_baru_test",
+            prof_conn.database,
+        )
+        check(
+            s,
+            "tabel telegram_user_profiles dibuat otomatis",
+            "telegram_user_profiles" in created_tables,
+            created_tables,
+        )
+    finally:
+        bot.mysql.connector.connect = orig_connect
+        bot.DB_NAME = orig_db_name
+        bot.PROFILE_DB_NAME = orig_profile_db_name
 
     # ------------------------------------------------------------------
     # Ringkasan

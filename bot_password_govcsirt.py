@@ -21,7 +21,7 @@ from telegram.ext import (
 )
 
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 
 # ---------------------------------------------------------------------------
@@ -196,44 +196,112 @@ FIELD_QUESTIONS = {
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
-def connect_to_db():
+def _validated_db_name(db_name):
+    """Memastikan nama database hanya berisi karakter aman untuk identifier."""
+    if not re.fullmatch(r"[A-Za-z0-9_]+", db_name or ""):
+        raise RuntimeError(
+            "Nama database tidak valid (hanya huruf, angka, underscore): {}".format(
+                db_name
+            )
+        )
+    return db_name
+
+
+def _is_unknown_database_error(err):
+    errno = getattr(err, "errno", None)
+    pesan = str(err).lower()
+    return errno == 1049 or "unknown database" in pesan or "1049" in pesan
+
+
+def _connect_with_autocreate(host, port, user, password, db_name):
+    """Konek ke database; bila database belum ada, buat otomatis lalu konek ulang."""
     try:
         return mysql.connector.connect(
-            host=DB_HOST,
-            port=DB_PORT,
-            user=DB_USER,
-            password=DB_PASSWORD,
-            database=DB_NAME,
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            database=db_name,
             autocommit=True,
         )
     except mysql.connector.Error as err:
-        logging.error("Database connection error: {}".format(err))
-        exit(1)
-
-
-def connect_profile_db():
-    try:
-        return mysql.connector.connect(
-            host=PROFILE_DB_HOST,
-            port=PROFILE_DB_PORT,
-            user=PROFILE_DB_USER,
-            password=PROFILE_DB_PASSWORD,
-            database=PROFILE_DB_NAME,
-            autocommit=True,
+        if not _is_unknown_database_error(err):
+            raise
+        logging.warning(
+            "Database '{}' belum ada; mencoba membuat otomatis...".format(db_name)
         )
+
+    safe_name = _validated_db_name(db_name)
+    admin_connection = mysql.connector.connect(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        autocommit=True,
+    )
+    try:
+        cursor = admin_connection.cursor()
+        try:
+            cursor.execute(
+                "CREATE DATABASE IF NOT EXISTS `{}` "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci".format(
+                    safe_name
+                )
+            )
+        finally:
+            cursor.close()
+    finally:
+        admin_connection.close()
+
+    return mysql.connector.connect(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        database=db_name,
+        autocommit=True,
+    )
+
+
+def _ensure_main_tables(connection):
+    """Membuat tabel-tabel database utama bila belum ada (tanpa mengubah yang ada)."""
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "CREATE TABLE IF NOT EXISTS klasifikasi ("
+            "kode VARCHAR(20) PRIMARY KEY, "
+            "klasifikasi VARCHAR(100)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        )
+        cursor.execute(
+            "CREATE TABLE IF NOT EXISTS notifikasi_all ("
+            "no_notif VARCHAR(100) PRIMARY KEY, "
+            "password VARCHAR(255), "
+            "respon INT DEFAULT 0, "
+            "klasifikasi VARCHAR(20), "
+            "id_sh INT, "
+            "jam_respon DATETIME NULL"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        )
+        cursor.execute(
+            "CREATE TABLE IF NOT EXISTS akseslog ("
+            "id INT AUTO_INCREMENT PRIMARY KEY, "
+            "user_ip VARCHAR(64), "
+            "username VARCHAR(64), "
+            "keterangan TEXT, "
+            "waktu DATETIME NULL"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        )
+        connection.commit()
     except mysql.connector.Error as err:
-        logging.error("Profile database connection error: {}".format(err))
-        exit(1)
+        logging.warning("Gagal memastikan tabel database utama: {}".format(err))
+    finally:
+        cursor.close()
 
 
-# Inisialisasi koneksi database utama dan database profil terpisah
-db = connect_to_db()
-profile_db = connect_profile_db()
-
-
-def ensure_profile_table():
+def _ensure_profile_table(connection):
     """Membuat tabel profil Telegram di database terpisah bila belum ada."""
-    cursor = profile_db.cursor()
+    cursor = connection.cursor()
     try:
         cursor.execute(
             "CREATE TABLE IF NOT EXISTS telegram_user_profiles ("
@@ -245,16 +313,47 @@ def ensure_profile_table():
             "email VARCHAR(255), "
             "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, "
             "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
-            ")"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
         )
-        profile_db.commit()
+        connection.commit()
     except mysql.connector.Error as err:
         logging.warning("Gagal memastikan tabel profil: {}".format(err))
     finally:
         cursor.close()
 
 
-ensure_profile_table()
+def connect_to_db():
+    try:
+        connection = _connect_with_autocreate(
+            DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME
+        )
+    except mysql.connector.Error as err:
+        logging.error("Database connection error: {}".format(err))
+        exit(1)
+    _ensure_main_tables(connection)
+    return connection
+
+
+def connect_profile_db():
+    try:
+        connection = _connect_with_autocreate(
+            PROFILE_DB_HOST,
+            PROFILE_DB_PORT,
+            PROFILE_DB_USER,
+            PROFILE_DB_PASSWORD,
+            PROFILE_DB_NAME,
+        )
+    except mysql.connector.Error as err:
+        logging.error("Profile database connection error: {}".format(err))
+        exit(1)
+    _ensure_profile_table(connection)
+    return connection
+
+
+# Inisialisasi koneksi database utama dan database profil terpisah
+# (database & tabel dibuat otomatis bila belum ada dan user DB punya hak CREATE)
+db = connect_to_db()
+profile_db = connect_profile_db()
 
 
 def check_and_reconnect_db():

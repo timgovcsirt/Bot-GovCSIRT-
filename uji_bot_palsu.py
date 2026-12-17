@@ -718,8 +718,9 @@ async def run():
     )
     check(
         s,
-        "memberi tahu riwayat akan hilang dalam 30 detik",
-        any("Riwayat chat ini akan dihapus otomatis dalam 30 detik." in t for t in texts),
+        "memberi tahu riwayat akan hilang sesuai jeda cleanup",
+        any("Riwayat chat ini akan dihapus otomatis dalam" in t and t.endswith("detik.") for t in texts)
+        and any("Riwayat chat ini akan dihapus otomatis dalam 0.05 detik." in t for t in texts),
         texts,
     )
     check(s, "respon di-update 0 -> 1", DB.notifikasi["NOTIF-001"]["respon"] == 1)
@@ -820,7 +821,7 @@ async def run():
         s,
         "pesan terima kasih + info riwayat chat otomatis dikirim",
         idx_thanks is not None
-        and "Riwayat chat ini akan dihapus otomatis dalam 30 detik." in texts[idx_thanks],
+        and "Riwayat chat ini akan dihapus otomatis dalam 0.05 detik." in texts[idx_thanks],
         texts,
     )
     check(

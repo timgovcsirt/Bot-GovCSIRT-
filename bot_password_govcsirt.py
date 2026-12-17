@@ -21,7 +21,7 @@ from telegram.ext import (
 )
 
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +140,12 @@ SURVEY_MESSAGE_SPOILER = (
 
 # Jeda sebelum riwayat chat dihapus setelah password berhasil dikirim
 HISTORY_CLEANUP_DELAY_SECONDS = float(
-    os.environ.get("HISTORY_CLEANUP_DELAY_SECONDS", "30")
+    os.environ.get("HISTORY_CLEANUP_DELAY_SECONDS", "60")
+)
+_CLEANUP_DELAY_LABEL = (
+    str(int(HISTORY_CLEANUP_DELAY_SECONDS))
+    if HISTORY_CLEANUP_DELAY_SECONDS == int(HISTORY_CLEANUP_DELAY_SECONDS)
+    else str(HISTORY_CLEANUP_DELAY_SECONDS)
 )
 
 # Sementara SKM (survei) tidak dikirim sama sekali.
@@ -159,7 +164,7 @@ WELCOME_TEXT = (
 
 FINAL_THANKS_TEXT = (
     "Terima kasih telah menggunakan layanan Gov-CSIRT.\n\n"
-    "Riwayat chat ini akan dihapus otomatis dalam 30 detik."
+    f"Riwayat chat ini akan dihapus otomatis dalam {_CLEANUP_DELAY_LABEL} detik."
 )
 
 # Konfigurasi logging untuk debugging
@@ -899,7 +904,7 @@ async def _delete_history_later(context, chat_id, message_ids, kirim_skm=False):
             context, chat_id, message_id, "pesan riwayat chat"
         )
     # SKM dikirim setelah riwayat chat selesai dihapus otomatis,
-    # lalu SKM sendiri ikut dihapus setelah jeda yang sama (30 detik).
+    # lalu SKM sendiri ikut dihapus setelah jeda yang sama (default 60 detik).
     if kirim_skm:
         try:
             skm_message = await context.bot.send_message(

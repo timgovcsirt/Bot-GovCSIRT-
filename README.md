@@ -1,6 +1,6 @@
 # Bot Telegram Gov-CSIRT — Layanan Permintaan Password Notifikasi
 
-**Versi:** 1.0.0  
+**Versi:** 1.0.1  
 **Tanggal rilis:** 17 Desember 2026  
 **Bot:** @govcsirtbot (token diatur lewat environment variable)  
 **Repositori:** https://github.com/timgovcsirt/Bot-GovCSIRT-
@@ -29,9 +29,9 @@ Bot Telegram resmi **Gov-CSIRT** untuk melayani permintaan password dokumen noti
 - **Token notifikasi terenkripsi AES-256-GCM** (format `base64(nonce[12] || ciphertext || tag[16])`).
 - **Batas percobaan token**: maksimal 3 kesalahan per sesi; sesi dihentikan dan diarahkan ke menu sambutan.
 - **Password dikirim dengan spoiler MarkdownV2** (`||password||`).
-- **Terima kasih + pemberitahuan keamanan** setelah password terkirim: "Terima kasih telah menggunakan layanan Gov-CSIRT." dan info bahwa riwayat chat dihapus otomatis dalam 30 detik.
-- **Auto-cleanup riwayat chat** 30 detik setelah password terkirim (menu, recap, token, password, pesan terima kasih). Bubble pertanyaan/jawaban data diri sudah terhapus saat proses pengisian.
-- **SKM/survei opsional (default dimatikan)** — flag `KIRIM_SKM=0`. Jika diaktifkan (`KIRIM_SKM=1`): SKM dikirim **setelah** riwayat terhapus, dibungkus spoiler (`<tg-spoiler>`), lalu dihapus otomatis 30 detik kemudian.
+- **Terima kasih + pemberitahuan keamanan** setelah password terkirim: "Terima kasih telah menggunakan layanan Gov-CSIRT." dan info bahwa riwayat chat dihapus otomatis dalam 60 detik.
+- **Auto-cleanup riwayat chat** 60 detik setelah password terkirim (menu, recap, token, password, pesan terima kasih). Bubble pertanyaan/jawaban data diri sudah terhapus saat proses pengisian.
+- **SKM/survei opsional (default dimatikan)** — flag `KIRIM_SKM=0`. Jika diaktifkan (`KIRIM_SKM=1`): SKM dikirim **setelah** riwayat terhapus, dibungkus spoiler (`<tg-spoiler>`), lalu dihapus otomatis 60 detik kemudian.
 - **Penerusan permintaan ke channel** (`TELEGRAM_CHANNEL_ID`) berisi informasi pengguna, data diri, nomor notifikasi, dan jenis notifikasi.
 
 ### Administrasi & Keamanan
@@ -95,12 +95,12 @@ flowchart TD
     K --> L{User dikecualikan / email @bssn.go.id?}
     L -- Bukan / bypass --> M[Respon: 0/6->1, 7->8; UPDATE jam_respon + INSERT akseslog]
     L -- Dikecualikan / non-bypass BSSN --> N[Tidak update respon/log]
-    M --> O[Kirim terima kasih layanan + info riwayat dihapus 30 detik]
+    M --> O[Kirim terima kasih layanan + info riwayat dihapus 60 detik]
     N --> O
     O --> P[Forward data ke channel TELEGRAM_CHANNEL_ID]
-    P --> Q[Setelah 30 detik: hapus riwayat chat]
+    P --> Q[Setelah 60 detik: hapus riwayat chat]
     Q --> R{SKM diaktifkan dan diperlukan?}
-    R -- Ya --> S[Kirim SKM terspoiler, lalu hapus 30 detik kemudian]
+    R -- Ya --> S[Kirim SKM terspoiler, lalu hapus 60 detik kemudian]
     R -- Tidak --> T[Selesai]
 ```
 
@@ -117,9 +117,9 @@ flowchart TD
 ### 4. Urutan pola pesan setelah password terkirim
 
 1. Bubble password (`MarkdownV2` spoiler `||...||`).
-2. Bubble terima kasih layanan + "Riwayat chat ini akan dihapus otomatis dalam 30 detik."
-3. 30 detik kemudian: seluruh riwayat sesi dihapus dari chat.
-4. Bila `KIRIM_SKM=1` dan diperlukan: bubble SKM (survei) dikirim terspoiler, lalu dihapus 30 detik kemudian.
+2. Bubble terima kasih layanan + "Riwayat chat ini akan dihapus otomatis dalam 60 detik."
+3. 60 detik kemudian: seluruh riwayat sesi dihapus dari chat.
+4. Bila `KIRIM_SKM=1` dan diperlukan: bubble SKM (survei) dikirim terspoiler, lalu dihapus 60 detik kemudian.
    Default rilis ini `KIRIM_SKM=0` (SKM tidak dikirim sama sekali).
 
 ---
@@ -192,7 +192,7 @@ Semua konfigurasi dibaca dari environment variable atau file `.env` di direktori
 | `CONTACT_URL` | Tidak | `https://t.me/GovCSIRT_ID` | Tautan tombol Aduan/Diskusi/Lainnya |
 | `SURVEY_URL` | Tidak | tautan SKM | Tautan survei SKM |
 | `KIRIM_SKM` | Tidak | `0` | `1` = aktifkan pengiriman SKM, `0` = tidak dikirim |
-| `HISTORY_CLEANUP_DELAY_SECONDS` | Tidak | `30` | Jeda penghapusan riwayat chat (detik) |
+| `HISTORY_CLEANUP_DELAY_SECONDS` | Tidak | `60` | Jeda penghapusan riwayat chat (detik) |
 
 > Jangan pernah commit `.env` ke repository. File `.gitignore` sudah mengecualikannya.
 
@@ -360,7 +360,7 @@ cd /opt/gov-csirt-bot
 sudo -u govcsirt .venv/bin/python bot_password_govcsirt.py
 ```
 
-Pastikan log menampilkan `Memulai bot Telegram Gov-CSIRT v1.0.0...` dan `Application started`. Uji di Telegram: kirim pesan apa saja ke bot, klik Permintaan Password Notifikasi, isi data diri, masukkan token. Hentikan dengan `Ctrl+C`.
+Pastikan log menampilkan `Memulai bot Telegram Gov-CSIRT v1.0.1...` dan `Application started`. Uji di Telegram: kirim pesan apa saja ke bot, klik Permintaan Password Notifikasi, isi data diri, masukkan token. Hentikan dengan `Ctrl+C`.
 
 ### 6. Jalankan sebagai service systemd
 
@@ -384,7 +384,7 @@ sudo journalctl -u govcsirt-bot -f
 ### 7. Verifikasi fungsional
 
 1. Dari akun Telegram biasa: kirim pesan apa saja → muncul sambutan + menu.
-2. Klik **Permintaan Password Notifikasi** → isi data diri bertahap → recap → masukkan token → password muncul dengan spoiler → terima kasih + info 30 detik → riwayat hilang.
+2. Klik **Permintaan Password Notifikasi** → isi data diri bertahap → recap → masukkan token → password muncul dengan spoiler → terima kasih + info 60 detik → riwayat hilang.
 3. Dari akun kedua (Telegram ID sama): klik permintaan password → langsung recap tersimpan tanpa isi ulang.
 4. Dari akun admin `ADMIN_USER_ID`: kirim `/admin` → cek ringkasan, tombol Per Instansi, Export Log CSV, Export Notifikasi CSV.
 5. Cek database utama: `respon` & `jam_respon` berubah, `akseslog` bertambah.
@@ -413,7 +413,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 - Bot berjalan dengan long polling (tanpa webhook), jadi tidak memerlukan port inbound; cukup outbound HTTPS ke `api.telegram.org`.
 - Revoke token bot di @BotFather bila pernah bocor lalu ganti di `.env`.
 - Panel admin hanya menampilkan dan mengekspor data; password notifikasi tidak pernah diekspor ke CSV.
-- `HISTORY_CLEANUP_DELAY_SECONDS=30` dan `KIRIM_SKM=0` adalah setelan default rilis ini.
+- `HISTORY_CLEANUP_DELAY_SECONDS=60` dan `KIRIM_SKM=0` adalah setelan default rilis ini.
 
 ---
 
@@ -421,7 +421,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 
 ```text
 .
-├── bot_password_govcsirt.py          # Aplikasi bot utama (v1.0.0)
+├── bot_password_govcsirt.py          # Aplikasi bot utama (v1.0.1)
 ├── uji_bot_palsu.py                  # Uji fungsional end-to-end dengan DB & Telegram palsu
 ├── requirements.txt                  # Dependensi Python
 ├── .env.example                      # Contoh konfigurasi environment
@@ -438,6 +438,7 @@ sudo journalctl -u govcsirt-bot -n 50 --no-pager
 
 | Versi | Tanggal | Perubahan |
 |---|---|---|
+| **1.0.1** | 17 Des 2026 | Jeda auto-cleanup riwayat chat dinaikkan dari 30 detik menjadi 60 detik (default `HISTORY_CLEANUP_DELAY_SECONDS=60`); teks pemberitahuan mengikuti jeda otomatis. |
 | **1.0.0** | 17 Des 2026 | Rilis awal bot Gov-CSIRT: menu layanan, data diri bertahap + hapus bubble, profil tersimpan per Telegram ID di database terpisah, token AES-256-GCM, update respon + bypass BSSN + akseslog, forward channel, auto-cleanup riwayat 30 detik, SKM opsional terspoiler, panel admin `/admin` (ringkasan, per instansi, export CSV log & notifikasi). |
 
 ---

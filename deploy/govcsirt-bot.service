@@ -1,0 +1,21 @@
+[Unit]
+Description=Bot Telegram Gov-CSIRT - Layanan Permintaan Password Notifikasi
+After=network-online.target mysql.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=govcsirt
+Group=govcsirt
+WorkingDirectory=/opt/gov-csirt-bot
+EnvironmentFile=/opt/gov-csirt-bot/.env
+ExecStart=/opt/gov-csirt-bot/.venv/bin/python /opt/gov-csirt-bot/bot_password_govcsirt.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
